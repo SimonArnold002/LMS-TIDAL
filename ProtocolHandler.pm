@@ -486,6 +486,7 @@ sub _dashSampleInfo {
 	my ($song, $transcoder) = @_;
 	if (!$sampleInfoBusy && ($song->currentTrackHandler() || '') eq 'Plugins::TIDAL::DASHProtocolHandler'
 		&& ref $transcoder eq 'HASH'
+		&& !defined $transcoder->{sqdsp_command}
 		&& ($transcoder->{profile} || '') =~ /^mp[dt]-(?:flc|pcm|aif)-/
 		&& index($transcoder->{command} || '', '${plugin.tidal.dashConverter}$') >= 0) {
 		my $downsampled = grep { $_ eq 'D' } @{$transcoder->{usedCapabilities} || []};

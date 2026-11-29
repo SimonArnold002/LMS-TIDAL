@@ -271,7 +271,7 @@ is_deeply($song->handleSampleAndBitrate({ %$transcoder, profile => 'flc-flc-*-*'
 		'DSP wrapper delegates DASH output reporting to TIDAL');
 }
 SKIP: {
-	skip 'set SQUEEZEDSP_NOWPLAYING to the SqueezeDSP NowPlaying.pm', 3
+	skip 'set SQUEEZEDSP_NOWPLAYING to the SqueezeDSP NowPlaying.pm', 4
 		unless $squeezedsp_hook && -f $squeezedsp_hook;
 	Plugins::SqueezeDSP::NowPlaying::install();
 	Plugins::TIDAL::ProtocolHandler::_installDashSampleInfo();
@@ -285,6 +285,18 @@ SKIP: {
 		'real interleaved hooks retain DASH output reporting');
 	is(Slim::Player::Song->can('handleSampleAndBitrate'), $top,
 		'continued playback does not grow the hook chain');
+	{
+		no warnings 'redefine';
+		no warnings 'once';
+		local *Plugins::SqueezeDSP::NowPlaying::result = sub {
+			return { bitrate => undef, sampleRate => 96000, sampleSize => 24 }
+				if defined $_[0]{sqdsp_command};
+			return;
+		};
+		is_deeply($song->handleSampleAndBitrate({ %$transcoder, sqdsp_command => 'DSP output' }),
+			{ bitrate => undef, sampleRate => 96000, sampleSize => 24 },
+			'DSP-processed DASH reports the DSP output rather than the TIDAL input');
+	}
 }
 my $handler = $song->_currentTrackHandler;
 ok($handler->canTranscodeSeek, 'DASH handler requests transcoder seeking');

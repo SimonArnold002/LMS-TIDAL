@@ -3,10 +3,12 @@ use strict;
 use warnings;
 
 use File::Path qw(make_path);
+use File::Copy qw(copy);
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin;
 use IPC::Open3;
+use JSON::PP qw(encode_json);
 use Symbol qw(gensym);
 use Test::More;
 use URI::file;
@@ -249,6 +251,90 @@ SKIP: {
 	is((($info >> 4) & 31) + 1, 24, 'remux retains the source bit depth');
 	write_file($converted_path, $real_flac);
 	is(system($flac, '--silent', '-t', $converted_path), 0, 'remuxed Hi-Res FLAC decodes');
+	SKIP: {
+		my $dsp = $ENV{TIDAL_TEST_DSP};
+		skip 'set TIDAL_TEST_DSP to the SqueezeDSP engine binary', 8 unless $dsp && -f $dsp;
+		my $root = File::Spec->catdir($dir, 'dsp');
+		make_path(map { File::Spec->catdir($root, $_) } qw(bin settings temp));
+		my $engine = File::Spec->catfile($root, 'bin', 'SqueezeDSP');
+		copy($dsp, $engine) or die "copy DSP engine: $!";
+		chmod 0755, $engine or die "chmod DSP engine: $!";
+		write_file(File::Spec->catfile($root, 'bin', 'SqueezeDSP_config.json'), encode_json({ settings => {
+			partitions => '0', convolvergain => '-4', tail => 'true', dither => '0', debug => 'true',
+			soxExe => $sox, logFile => "$root/engine.log", gain => '-10', pluginDataFolder => $root,
+			settingsDataFolder => "$root/settings", impulseDataFolder => $root, tempDataFolder => "$root/temp",
+			lmsHost => '127.0.0.1', lmsPort => '9',
+		}}));
+		my $run = sub {
+			my ($infile, $outfile, @command) = @_;
+			my $pid = fork();
+			die "fork: $!" unless defined $pid;
+			if (!$pid) {
+				open STDIN, '<:raw', $infile or die "open input: $!";
+				open STDOUT, '>:raw', $outfile or die "open output: $!";
+				open STDERR, '>>', "$root/stderr.log" or die "open stderr: $!";
+				exec @command or die "exec $command[0]: $!";
+			}
+			waitpid($pid, 0);
+			return $? == 0;
+		};
+		my $pcm = "$root/decoded.raw";
+		ok($run->($converted_path, $pcm, $flac, '-dcs', '--force-raw-format',
+			'--endian=little', '--sign=signed', '-'), 'DASH FLAC decodes to raw PCM for DSP');
+		my @wave;
+		for my $gain (0, -6) {
+			write_file("$root/settings/bench.settings.json", encode_json({ Client => {
+				Bypass => '0', Loudness => { listening_level => 85, enabled => 0 },
+				Balance => 0, Width => 0, FIRWavFile => '', Preset => 'None',
+				FIRStrength => 100, Crossfeed => 'off', Delay => { delay => 0 },
+				Filters => [], Preamp => $gain, ReplayGain => { enabled => '0', mode => 2, fixed_gain => 0 },
+			}}));
+			my $wav = "$root/output-$gain.wav";
+			ok($run->($pcm, $wav, $engine, '--trackURL=fixture', '--Clientid=bench', '--bitsout=24',
+				'--formatin=PCM', '--be=false', '--bitsin=24', '--samplerate=192000',
+				'--channels=2', '--formatout=WAV'), "DSP processes DASH PCM at ${gain}dB");
+			open my $wave, '<:raw', $wav or die "open $wav: $!";
+			local $/;
+			push @wave, <$wave> // '';
+		}
+		my @levels;
+		for my $wav (@wave) {
+			my $at = index($wav, 'data') + 8;
+			my $level = 0;
+			for my $i (256 .. 2047) {
+				my @b = unpack('C3', substr($wav, $at + 6 * $i, 3));
+				my $v = $b[0] + ($b[1] << 8) + ($b[2] << 16);
+				$v -= 16777216 if $v & 0x800000;
+				$level += abs($v);
+			}
+			push @levels, $level;
+		}
+		ok($levels[0] > 0 && $levels[1] / $levels[0] > 0.49 && $levels[1] / $levels[0] < 0.51,
+			'minus 6 dB changes DASH audio by the expected factor');
+		my $quote = sub { my $s = shift; $s =~ s/'/'\\''/g; return "'$s'" };
+		my $pipewav = "$root/pipeline.wav";
+		my $pipeline = join(' ', map { $quote->($_) }
+			$^X, File::Spec->catfile($FindBin::Bin, '..', 'Bin', 'mpd-to-flac'), $manifest)
+			. ' | ' . join(' ', map { $quote->($_) }
+				$flac, '-dcs', '--force-raw-format', '--endian=little', '--sign=signed', '-')
+			. ' | ' . join(' ', map { $quote->($_) }
+				$engine, '--trackURL=fixture', '--Clientid=bench', '--bitsout=24', '--formatin=PCM',
+				'--be=false', '--bitsin=24', '--samplerate=192000', '--channels=2', '--formatout=WAV')
+			. ' > ' . $quote->($pipewav);
+		{
+			local $ENV{PERL5LIB} = File::Spec->catdir($dir, 'lib');
+			local $ENV{TIDAL_TEST_FIXTURES} = $dir;
+			is(system('/bin/sh', '-c', $pipeline), 0, 'DASH converter, decoder and DSP run as a streaming pipeline');
+		}
+		open my $piped, '<:raw', $pipewav or die "open $pipewav: $!";
+		local $/;
+		my $pipe_audio = <$piped> // '';
+		is($pipe_audio, $wave[1], 'streaming DASH pipeline matches the independently decoded DSP audio');
+		my $out = "$root/output.flac";
+		ok($run->("$root/output-0.wav", $out, $flac, '-cs', '-0', '--totally-silent',
+			'--ignore-chunk-sizes', '-'), 'DSP WAV encodes as level-0 FLAC');
+		is(system($flac, '--silent', '-t', $out), 0, 'DSP output FLAC decodes');
+	}
 	my $sox_err = gensym;
 	my $sox_pid = open3(my $sox_in, my $sox_out, $sox_err, $sox,
 		'-q', '-t', 'flac', '-', '-t', 'flac', '-C', '0', '-');

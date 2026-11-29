@@ -54,13 +54,13 @@ FLAC decoding to both PCM byte orders. Set `TIDAL_TEST_SOX` as well to test
 24-bit/192 kHz remuxing and 48 kHz resampling. With an LMS transcoder test harness,
 set `LMS_TEST_HARNESS` to its absolute path and run
 `perl tools/test-dash-convert-selection.pl` to exercise LMS's rule selection.
+Set `TIDAL_TEST_DSP` to a SqueezeDSP engine binary, along with both audio
+tools above, to test the DASH-to-PCM-to-DSP pipeline and an audible gain change.
 Set `SQUEEZEDSP_NOWPLAYING` to the absolute path of SqueezeDSP's
 `SqueezeDSP/NowPlaying.pm` when running `test-dash-seek.pl` to exercise the
 two plugins' sample-information hooks together.
-The installed SqueezeDSP hook can cycle with TIDAL; the optional integration
-check will fail until the SqueezeDSP side is fixed. TIDAL exposes
-`wrapsSampleInfoHook($current, $previous)` so a cooperating hook can recognize
-when the current TIDAL wrapper already delegates to it.
+TIDAL exposes `wrapsSampleInfoHook($current, $previous)` so SqueezeDSP can
+recognize when the current TIDAL wrapper already delegates to it.
 The remaining synthetic fixtures check output structure and errors, not
 playable audio.
 Hi-Res seeking starts at the nearest preceding DASH segment boundary rather
@@ -81,7 +81,11 @@ DASH decoding requires LMS's `flac` binary, and MP3 output also requires
 fails rather than sending incorrectly labelled audio. LMS reports unavailable
 conversion binaries (including `sox` when downsampling); converter failures
 after playback is selected do not automatically fall back to CD quality.
-The DASH conversion rules do not currently route audio through SqueezeDSP.
+With the corresponding SqueezeDSP integration, DSP-enabled players use
+per-player DASH rules: the converter unwraps the source FLAC frames, LMS's
+FLAC decoder converts them once to PCM, and SqueezeDSP processes that PCM.
+DSP-off players retain TIDAL's original conversion rules. This integration
+has not yet been verified by live playback.
 Only Hi-Res requests use the playback-profile token. If its refresh fails,
 TIDAL uses the standard token and waits 60 seconds before retrying the refresh.
 The DASH converter uses a Perl runtime, normally the server's. Windows uses the Perl
