@@ -329,6 +329,8 @@ sub getMetadataFor {
 		my $song = $client->playingSong() if $client;
 		if ($song && ($song->track->url eq $url || $song->currentTrack->url eq $url)) {
 			$meta->{bitrate} = $song->pluginData('bitrate') || 'n/a';
+			# Material shows the transcoded rate only if it knows the source format too
+			$meta->{type} ||= $song->track->content_type || Plugins::TIDAL::API::getFormat();
 		}
 		return $meta;
 	}

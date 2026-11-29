@@ -1,7 +1,7 @@
 package Plugins::TIDAL::Plugin;
 
 use strict;
-our $VERSION = '1.11.1.11';
+our $VERSION = '1.11.1.12';
 
 use Async::Util;
 

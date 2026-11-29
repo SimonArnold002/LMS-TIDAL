@@ -124,6 +124,7 @@ BEGIN {
 	sub samplerate { $_[0]{samplerate} = $_[1] if @_ > 1; $_[0]{samplerate} // 44100 }
 	sub samplesize { $_[0]{samplesize} = $_[1] if @_ > 1; $_[0]{samplesize} // 16 }
 	sub bitrate { 1000000 }
+	sub content_type { 'flc' }
 
 	package TestSong;
 	our @ISA = ('Slim::Player::Song');
@@ -526,5 +527,21 @@ ok(-f $owned_path, 'cleanup retains an old manifest while its song is alive');
 undef $owner;
 Plugins::TIDAL::ProtocolHandler::_writeDashManifest($xml);
 ok(!-e $owned_path, 'cleanup removes the old manifest after its song is released');
+
+{
+	package TestPlayingSong;
+	our @ISA = ('TestSong');
+	sub currentTrack { $_[0]{track} }
+	package TestPlayer;
+	sub playingSong { $_[0]{song} }
+	package main;
+	no warnings 'once';
+	local $main::track_metadata = { title => 'Track', artist => 'Artist' };
+	my $psong = TestPlayingSong->new;
+	$psong->pluginData('bitrate', '24-bit/96kHz');
+	my $meta = Plugins::TIDAL::ProtocolHandler->getMetadataFor(bless({ song => $psong }, 'TestPlayer'), 'tidal://123.flc');
+	is($meta->{type}, 'flc', 'metadata of the playing track names its source format so Material can show the transcoded rate');
+	is($meta->{bitrate}, '24-bit/96kHz', 'metadata keeps the source quality');
+}
 
 done_testing();
