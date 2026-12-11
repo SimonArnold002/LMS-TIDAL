@@ -316,11 +316,7 @@ sub menuBrowse {
 				my $feed = $_[0];
 				$rootFeeds{$key} = \$feed;
 				$cb->($feed);
-			}, $args, {
-				id => $id,
-				# the album's page shows its review; play/add/insert want the tracks only
-				withReview => !$request->isCommand([['tidal_browse'], ['playlist']]),
-			} );
+			}, $args, { id => $id } );
 
 		} elsif ( $type eq 'artist' ) {
 
@@ -595,9 +591,11 @@ sub _menuAlbumInfo {
 					$acb->($album);
 				}, $id );
 			},
-			# the album's review, shown after the album's facts when TIDAL has one
+			# the album's review, shown after the album's facts when TIDAL has one (none when the album could not be read)
 			sub {
 				my ($album, $acb) = @_;
+
+				return $acb->($album) unless $album && $album->{id};
 
 				$api->albumReview( sub {
 					my $review = Plugins::TIDAL::Plugin::_stripMarkup(shift);

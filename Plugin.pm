@@ -2,6 +2,7 @@ package Plugins::TIDAL::Plugin;
 
 use strict;
 use Async::Util;
+use HTML::Entities qw(decode_entities);
 
 use base qw(Slim::Plugin::OPMLBased);
 
@@ -275,7 +276,7 @@ sub browseArtistMenu {
 					$cb->( {
 						items => ref $row->{items} ? $row->{items} : [ $row ]
 					} );
-				});
+				}, $params);
 			}
 
 			$cb->( {
@@ -657,30 +658,31 @@ sub getAlbum {
 
 	my $api = getAPIHandler($client);
 
-	my @steps = (sub {
-		my (undef, $acb) = @_;
-
-		$api->albumTracks(sub {
-			$acb->(_renderTracks(shift));
-		}, $params->{id});
-	});
-
-	# The review only when the album's page is looked at, never when the album is played. XMLBrowser asks for rows
-	# at a position whenever the page is shown or a row under it is opened (the review is kept by then, so that asks
-	# nothing new), and for no position when it plays: Play/Add on the row, a track tapped on the page (cut back to
-	# the album), a favourite through the ProtocolHandler.
-	push @steps, sub {
-		my ($items, $acb) = @_;
-
-		$api->albumReview(sub {
-			my $review = _stripMarkup(shift);
-			push @$items, _textItem($client, 'DESCRIPTION', $review) if $review;
-			$acb->($items);
-		}, $params->{id});
-	} if $params->{withReview} // defined $args->{index};
-
 	Async::Util::achain(
-		steps => \@steps,
+		steps => [
+			sub {
+				my (undef, $acb) = @_;
+
+				$api->albumTracks(sub {
+					$acb->(_renderTracks(shift));
+				}, $params->{id});
+			},
+			# The review after the tracks, as the Qobuz plugin shows an album's description, only when the album is
+			# opened: LMS then asks for rows (`index`, `quantity`) reaching past the tracks. It asks for none when it
+			# plays the album, for one track when it goes through the album to it, and for none on the web skin's
+			# first page.
+			sub {
+				my ($items, $acb) = @_;
+
+				return $acb->($items) unless @$items && defined $args->{index} && $args->{index} + $args->{quantity} > @$items;
+
+				$api->albumReview(sub {
+					my $review = _stripMarkup(shift);
+					push @$items, _textItem($client, 'DESCRIPTION', $review) if $review;
+					$acb->($items);
+				}, $params->{id});
+			},
+		],
 		cb => sub {
 			my ($items) = @_;
 
@@ -692,9 +694,13 @@ sub getAlbum {
 }
 
 # An artist's menu, with a Biography where TIDAL has one, as the Qobuz plugin shows it: asked as the page opens.
-# The menu comes from _renderArtist as it is; the Biography is all this adds.
+# The menu comes from _renderArtist as it is; the Biography is all this adds. When LMS goes through the artist to one
+# of its rows (`index`, `quantity` 1, playing or opening that row), nothing is asked: the menu is all it needs.
 sub getBiography {
 	my ( $client, $cb, $args, $params ) = @_;
+
+	return $cb->( { items => $params->{items} } )
+		if defined $args->{index} && $args->{index} + $args->{quantity} <= @{$params->{items}};
 
 	getAPIHandler($client)->artistBio(sub {
 		my $bio = _stripMarkup(shift);
@@ -713,9 +719,9 @@ sub getBiography {
 
 # an artist row with its menu in place, for callers that show the menu itself rather than the row (Browse on TIDAL's
 # single match, the info menu's Artist link). Only a row _renderArtist flagged artistMenuWithBiography is opened;
-# anything else comes back as it is.
+# anything else comes back as it is. The caller's LMS args go along, so going through it to a row asks nothing.
 sub _artistWithMenu {
-	my ($client, $row, $cb) = @_;
+	my ($client, $row, $cb, $args) = @_;
 
 	return $cb->($row) unless ref $row && $row->{artistMenuWithBiography};
 
@@ -724,7 +730,7 @@ sub _artistWithMenu {
 		delete @open{qw(url passthrough artistMenuWithBiography)};
 		$open{items} = $_[0]->{items};
 		$cb->(\%open);
-	}, {}, $row->{passthrough}->[0]);
+	}, $args || {}, $row->{passthrough}->[0]);
 }
 
 # a row that opens a text, as the Qobuz plugin shows an album's description
@@ -741,7 +747,8 @@ sub _textItem {
 }
 
 # TIDAL's texts link artists and albums as [wimpLink artistId="..."]Name[/wimpLink] and end each paragraph
-# with a single <br/>: keep the names, and leave a blank line between paragraphs so they read apart
+# with a single <br/>: keep the names, and leave a blank line between paragraphs so they read apart. Tags are matched
+# as LMS's Slim::Formats::XML::unescapeAndTrim matches them, so a "<" in the text stays; entities are decoded after.
 sub _stripMarkup {
 	my $text = shift;
 
@@ -749,9 +756,10 @@ sub _stripMarkup {
 
 	$text =~ s{\[wimpLink[^\]]*\](.*?)\[/wimpLink\]}{$1}gs;
 	$text =~ s{<br\s*/?>}{\n}gi;
-	$text =~ s{<[^>]*>}{}g;
+	$text =~ s{<[a-zA-Z/][^>]*>}{}g;
+	decode_entities($text);
 	$text =~ s/^\s+|\s+$//g;
-	$text =~ s/[ \t]*\n\s*/\n\n/g;
+	$text =~ s/\s*\n\s*/\n\n/g;
 
 	return $text;
 }
